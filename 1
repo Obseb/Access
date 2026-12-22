@@ -1,4 +1,6 @@
-' Clic sur la valeur d'arborescence : déplie l'arbre jusqu'à cette ligne
+' Clic sur la valeur d'arborescence : ouvre la fenêtre du chemin complet
 Private Sub Arborescence_Click()
-    Me.Parent.AfficherDansArbre Nz(Me!Arborescence, "")
+    If IsNull(Me!Arborescence) Then Exit Sub
+    DoCmd.Close acForm, "F_Synerlink_Chemin"          ' au cas où elle serait déjà ouverte
+    DoCmd.OpenForm "F_Synerlink_Chemin", OpenArgs:=CStr(Me!Arborescence)
 End Sub
