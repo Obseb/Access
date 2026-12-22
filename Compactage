@@ -1,6 +1,32 @@
-    ' Bouton Mise à jour visible seulement si l'utilisateur Windows a la coche dans Superviseurs
-    Me.BP_Maj.Visible = Nz(DLookup("Acces_MajSynerlink", "Superviseurs", _
-                        "usernamewindows = '" & Replace(Environ("USERNAME"), "'", "''") & "'"), False)
+' Déplie l'arbre jusqu'à la ligne d'arborescence donnée (ou jusqu'à l'ensemble qui la contient)
+Public Sub AfficherDansArbre(ByVal arbo As String)
+    Dim parts As Variant, i As Integer
+    Dim prefixe As String, liste As String
+    Dim rs As DAO.Recordset, cNode As clsNode
 
-    MsgBox "Formulaire F_Fermeture créé.", vbInformation
+    If Len(arbo) = 0 Or mcTree Is Nothing Then Exit Sub
+
+    ' La ligne et tous ses parents : '1', '1.1', '1.1.1', ...
+    parts = Split(arbo, ".")
+    For i = 0 To UBound(parts)
+        If i > 0 Then prefixe = prefixe & "." & parts(i) Else prefixe = parts(i)
+        If i > 0 Then liste = liste & ","
+        liste = liste & "'" & prefixe & "'"
+    Next i
+
+    ' Le plus profond d'entre eux qui existe dans l'arbre (Treeview coché, niveau 10 maxi)
+    Set rs = CurrentDb.OpenRecordset("SELECT TOP 1 ID FROM T_Synerlink_Arbo " & _
+                                     "WHERE Treeview AND Niveau <= 10 AND Arborescence IN (" & liste & ") " & _
+                                     "ORDER BY Niveau DESC", dbOpenSnapshot)
+    If Not rs.EOF Then
+        On Error Resume Next
+        Set cNode = mcTree.Nodes(CStr(rs!ID))
+        On Error GoTo 0
+    End If
+    rs.Close
+    If cNode Is Nothing Then Exit Sub
+
+    Set mcTree.ActiveNode = cNode      ' sélectionne le nœud et déplie tous ses parents
+    mcTree.ScrollToView cNode          ' fait défiler l'arbre pour le rendre visible
+    Me.labInfo.Caption = cNode.Key     ' garde vos boutons Recherche / Annuler cohérents
 End Sub
