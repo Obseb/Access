@@ -1,12 +1,13 @@
-' Déplie l'arbre jusqu'à la ligne d'arborescence donnée (ou jusqu'à l'ensemble qui la contient)
-Public Sub AfficherDansArbre(ByVal arbo As String)
-    Dim parts As Variant, i As Integer
-    Dim prefixe As String, liste As String
-    Dim rs As DAO.Recordset, cNode As clsNode
+' Chemin lisible d'une arborescence, un niveau par ligne, en retrait :
+'   Ligne F
+'   └ Doseur 1
+'      └ 6155DO1-220 ...
+Public Function CheminArbo(ByVal arbo As String) As String
+    Dim parts As Variant, i As Integer, n As Integer
+    Dim prefixe As String, liste As String, txt As String
+    Dim rs As DAO.Recordset
 
-    If Len(arbo) = 0 Or mcTree Is Nothing Then Exit Sub
-
-    ' La ligne et tous ses parents : '1', '1.1', '1.1.1', ...
+    If Len(arbo) = 0 Then Exit Function
     parts = Split(arbo, ".")
     For i = 0 To UBound(parts)
         If i > 0 Then prefixe = prefixe & "." & parts(i) Else prefixe = parts(i)
@@ -14,19 +15,19 @@ Public Sub AfficherDansArbre(ByVal arbo As String)
         liste = liste & "'" & prefixe & "'"
     Next i
 
-    ' Le plus profond d'entre eux qui existe dans l'arbre (Treeview coché, niveau 10 maxi)
-    Set rs = CurrentDb.OpenRecordset("SELECT TOP 1 ID FROM T_Synerlink_Arbo " & _
-                                     "WHERE Treeview AND Niveau <= 10 AND Arborescence IN (" & liste & ") " & _
-                                     "ORDER BY Niveau DESC", dbOpenSnapshot)
-    If Not rs.EOF Then
-        On Error Resume Next
-        Set cNode = mcTree.Nodes(CStr(rs!ID))
-        On Error GoTo 0
-    End If
+    Set rs = CurrentDb.OpenRecordset("SELECT Niveau, Reference, Description FROM T_Synerlink_Arbo " & _
+                                     "WHERE Arborescence IN (" & liste & ") ORDER BY Niveau", dbOpenSnapshot)
+    Do Until rs.EOF
+        If rs!Niveau <= 2 Then
+            txt = Nz(rs!Description, rs!Reference)          ' ligne / machine : libellé
+        Else
+            txt = Nz(rs!Reference, "")                       ' pièce : référence + désignation
+            If Len(Nz(rs!Description, "")) > 0 Then txt = txt & "  " & rs!Description
+        End If
+        If n > 0 Then CheminArbo = CheminArbo & vbCrLf & Space((n - 1) * 3) & ChrW(&H2514) & " "
+        CheminArbo = CheminArbo & txt
+        n = n + 1
+        rs.MoveNext
+    Loop
     rs.Close
-    If cNode Is Nothing Then Exit Sub
-
-    Set mcTree.ActiveNode = cNode      ' sélectionne le nœud et déplie tous ses parents
-    mcTree.ScrollToView cNode          ' fait défiler l'arbre pour le rendre visible
-    Me.labInfo.Caption = cNode.Key     ' garde vos boutons Recherche / Annuler cohérents
-End Sub
+End Function
