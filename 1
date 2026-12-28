@@ -1,6 +1,15 @@
-' Clic sur la valeur d'arborescence : ouvre la fenêtre du chemin complet
-Private Sub Arborescence_Click()
-    If IsNull(Me!Arborescence) Then Exit Sub
-    DoCmd.Close acForm, "F_Synerlink_Chemin"          ' au cas où elle serait déjà ouverte
-    DoCmd.OpenForm "F_Synerlink_Chemin", OpenArgs:=CStr(Me!Arborescence)
+' À chaque changement de ligne : affiche la fiche détail de la référence sélectionnée.
+' Si la référence n'a pas encore de fiche, une fiche vierge s'affiche avec la référence
+' déjà remplie : il suffit de compléter les champs pour la créer.
+Private Sub Form_Current()
+    Dim ref As String
+    On Error Resume Next            ' le sous-formulaire ouvert seul n'a pas de parent
+
+    ref = Nz(Me!Reference, "")
+    With Me.Parent!SF_Synerlink_Detail.Form
+        .Filter = "Reference = '" & Replace(ref, "'", "''") & "'"
+        .FilterOn = True
+        .Controls("Reference").DefaultValue = """" & Replace(ref, """", """""") & """"
+        .Controls("txtDesignation") = Nz(Me!Description, "")
+    End With
 End Sub
