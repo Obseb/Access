@@ -1,41 +1,209 @@
-' Longueur minimale d'une référence pour chercher des correspondances magasin
-Private Const LONGUEUR_MIN_MAG As Integer = 5
+'===============================================================================
+' Mise à jour de T_Liste_Code_Magasin à partir de l'extraction EAMPartsData
+' déposée dans C:\GMAO\PJ\Temporaire\
+'   - lecture du fichier une seule fois, en mémoire
+'   - mise à jour de la table en une seule passe, dans une transaction
+'   - articles absents du fichier supprimés
+' Colonnes : ITEM_NO -> Item, DESCRIPTION -> Description, SUB_INV -> Subinventory,
+' LOCATION -> Locator, UOM -> UOM, ON_HAND -> Stock, MIN -> Stock_Min,
+' MAX -> Stock_Max, CROSS_REF_DATA -> Reference (sans "CLE SUPPLIER PART::")
+' Fournisseur et Prix_unitaire ne sont pas modifiés.
+'===============================================================================
+Private Sub Commande4_Click()
+    Dim fso As Object, fichier As Object
+    Dim chemin_source As String, nbFichiers As Integer
+    Dim articles As Object
+    Dim ws As DAO.Workspace, rs As DAO.Recordset
+    Dim cle As String, v As Variant, k As Variant
+    Dim nbCrees As Long, nbMaj As Long, nbSuppr As Long, nbTable As Long
+    Dim enTransaction As Boolean
 
-' À chaque changement de ligne :
-'  - fiche détail de la référence (vierge et pré-remplie si elle n'existe pas encore)
-'  - articles magasin dont la référence ou la description contient la référence
-Private Sub Form_Current()
-    Dim ref As String, motif As String, crit As String
-    On Error Resume Next            ' le sous-formulaire ouvert seul n'a pas de parent
+    On Error GoTo Erreur
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    chemin_source = chemin_source_PJ & "\Temporaire\"
 
-    ref = Trim$(Nz(Me!Reference, ""))
+    ' 1. Lecture du (des) fichier(s) Excel déposé(s)
+    DoCmd.Hourglass True
+    Set articles = CreateObject("Scripting.Dictionary")
+    For Each fichier In fso.GetFolder(chemin_source).Files
+        If LCase$(Right$(fichier.Name, 5)) = ".xlsx" And Left$(fichier.Name, 2) <> "~$" Then
+            SysCmd acSysCmdSetStatus, "Lecture de " & fichier.Name & "..."
+            LireExtractionEAM chemin_source & fichier.Name, articles
+            nbFichiers = nbFichiers + 1
+        End If
+    Next fichier
 
-    ' Fiche détail
-    With Me.Parent!SF_Synerlink_Detail.Form
-        .Filter = "Reference = '" & Replace(ref, "'", "''") & "'"
-        .FilterOn = True
-        .Controls("Reference").DefaultValue = """" & Replace(ref, """", """""") & """"
-        .Controls("txtDesignation") = Nz(Me!Description, "")
-    End With
-
-    ' Correspondances magasin
-    If Len(ref) >= LONGUEUR_MIN_MAG Then
-        motif = MotifLike(ref)
-        crit = "Reference LIKE '*" & motif & "*' OR Description LIKE '*" & motif & "*'"
-    Else
-        crit = "False"              ' référence trop courte : aucune correspondance affichée
+    If nbFichiers = 0 Or articles.Count = 0 Then
+        DoCmd.Hourglass False
+        SysCmd acSysCmdClearStatus
+        MsgBox IIf(nbFichiers = 0, "Aucun fichier Excel dans " & chemin_source, _
+                   "Aucun article trouvé dans le fichier (colonne ITEM_NO absente ?)") & vbCrLf & _
+               "La liste n'a pas été modifiée.", vbExclamation, "Articles magasin"
+        Exit Sub
     End If
-    With Me.Parent!SF_Synerlink_Magasin.Form
-        .Filter = crit
-        .FilterOn = True
-    End With
+
+    ' Garde-fou : fichier nettement plus petit que la table (mauvais fichier ?)
+    nbTable = DCount("*", "T_Liste_Code_Magasin")
+    If articles.Count < nbTable * 0.8 Then
+        DoCmd.Hourglass False
+        If MsgBox("Le fichier contient " & articles.Count & " articles, la table en contient " & nbTable & "." & vbCrLf & _
+                  "Les articles absents du fichier seront supprimés." & vbCrLf & vbCrLf & "Continuer ?", _
+                  vbQuestion + vbYesNo + vbDefaultButton2, "Articles magasin") = vbNo Then
+            SysCmd acSysCmdClearStatus
+            Exit Sub
+        End If
+        DoCmd.Hourglass True
+    End If
+
+    ' 2. Mise à jour de la table en une seule passe
+    SysCmd acSysCmdSetStatus, "Mise à jour de la liste des articles..."
+    DBEngine.SetOption dbMaxLocksPerFile, 500000
+    Set ws = DBEngine.Workspaces(0)
+    ws.BeginTrans
+    enTransaction = True
+
+    Set rs = CurrentDb.OpenRecordset("SELECT Item, Description, Subinventory, Locator, UOM, Stock, " & _
+                                     "Stock_Min, Stock_Max, Reference FROM T_Liste_Code_Magasin", dbOpenDynaset)
+    Do Until rs.EOF
+        cle = CStr(rs!Item)
+        If articles.Exists(cle) Then
+            v = articles(cle)
+            If ArticleModifie(rs, v) Then
+                rs.Edit
+                EcrireArticle rs, v
+                rs.Update
+                nbMaj = nbMaj + 1
+            End If
+            articles.Remove cle             ' traité : il ne restera que les nouveaux
+        Else
+            rs.Delete
+            nbSuppr = nbSuppr + 1
+        End If
+        rs.MoveNext
+    Loop
+
+    For Each k In articles.Keys             ' articles restants = nouveaux
+        rs.AddNew
+        rs!Item = CLng(k)
+        EcrireArticle rs, articles(k)
+        rs.Update
+        nbCrees = nbCrees + 1
+    Next k
+    rs.Close
+
+    ws.CommitTrans
+    enTransaction = False
+
+    ' 3. Suppression du fichier, fermeture de la faceplate, rafraîchissement de la liste
+    For Each fichier In fso.GetFolder(chemin_source).Files
+        Kill chemin_source & fichier.Name
+    Next fichier
+
+    DoCmd.Hourglass False
+    SysCmd acSysCmdClearStatus
+    MsgBox "Mise à jour de la liste des articles terminée" & vbCrLf & vbCrLf & _
+           nbCrees & " article(s) créé(s)" & vbCrLf & _
+           nbMaj & " article(s) mis à jour" & vbCrLf & _
+           nbSuppr & " article(s) supprimé(s)", vbInformation, "Articles magasin"
+
+    DoCmd.Close acForm, Me.Name, acSaveNo
+    If CurrentProject.AllForms("Faceplate_Mag_Liste_Code_Article").IsLoaded Then
+        Forms("Faceplate_Mag_Liste_Code_Article").Requery
+    End If
+    Exit Sub
+
+Erreur:
+    Dim msg As String
+    msg = Err.Description
+    On Error Resume Next
+    If enTransaction Then ws.Rollback       ' rien n'est modifié en cas d'erreur
+    DoCmd.Hourglass False
+    SysCmd acSysCmdClearStatus
+    MsgBox "Erreur pendant la mise à jour des articles :" & vbCrLf & msg & vbCrLf & vbCrLf & _
+           "La liste n'a pas été modifiée.", vbCritical, "Articles magasin"
 End Sub
 
-' Protège les caractères spéciaux de LIKE ([ * ? #) et les apostrophes
-Private Function MotifLike(ByVal s As String) As String
-    s = Replace(s, "[", "[[]")
-    s = Replace(s, "*", "[*]")
-    s = Replace(s, "?", "[?]")
-    s = Replace(s, "#", "[#]")
-    MotifLike = Replace(s, "'", "''")
+' Lit une extraction EAMPartsData et ajoute ses articles au dictionnaire :
+' Item -> Array(Description, Subinventory, Locator, UOM, Stock, Min, Max, Reference)
+Private Sub LireExtractionEAM(ByVal chemin As String, articles As Object)
+    Dim cn As Object, rst As Object, cat As Object, t As Object
+    Dim feuille As String, cle As String, v As Variant
+
+    Set cn = CreateObject("ADODB.Connection")
+    cn.Open "Provider=Microsoft.ACE.OLEDB.12.0;Data Source=" & chemin & _
+            ";Extended Properties=""Excel 12.0 Xml;HDR=YES;IMEX=1"";"
+
+    Set cat = CreateObject("ADOX.Catalog")          ' nom de la 1re feuille
+    cat.ActiveConnection = cn
+    For Each t In cat.Tables
+        If Right$(Replace(t.Name, "'", ""), 1) = "$" Then feuille = Replace(t.Name, "'", ""): Exit For
+    Next t
+    Set cat = Nothing
+
+    Set rst = cn.Execute("SELECT * FROM [" & feuille & "]")
+    Do Until rst.EOF
+        cle = Trim$(Nz(rst!ITEM_NO, ""))
+        If Len(cle) > 0 And IsNumeric(cle) Then
+            cle = CStr(CLng(cle))
+            If articles.Exists(cle) Then
+                ' Article présent à plusieurs emplacements : on cumule stock et emplacements
+                v = articles(cle)
+                If InStr(" / " & v(2) & " / ", " / " & Txt(rst!LOCATION) & " / ") = 0 Then v(2) = v(2) & " / " & Txt(rst!LOCATION)
+                v(4) = v(4) + Nombre(rst!ON_HAND)
+                articles(cle) = v
+            Else
+                articles(cle) = Array(Txt(rst!DESCRIPTION), Txt(rst!SUB_INV), Txt(rst!LOCATION), Txt(rst!UOM), _
+                                      Nombre(rst!ON_HAND), Nombre(rst!Min), Nombre(rst!Max), RefFournisseur(rst!CROSS_REF_DATA))
+            End If
+        End If
+        rst.MoveNext
+    Loop
+    rst.Close
+    cn.Close
+End Sub
+
+' "CLE SUPPLIER PART::A||CLE SUPPLIER PART::B||CLE SUPPLIER PART::TBD" -> "A / B"
+Private Function RefFournisseur(ByVal x As Variant) As String
+    Dim p As Variant, r As String, s As String
+    If IsNull(x) Then Exit Function
+    For Each p In Split(CStr(x), "||")
+        s = Trim$(Mid$(p, InStr(p, "::") + IIf(InStr(p, "::") > 0, 2, 1)))
+        If Len(s) > 0 And UCase$(s) <> "TBD" Then
+            If InStr(" / " & r & " / ", " / " & s & " / ") = 0 Then
+                If Len(r) > 0 Then r = r & " / "
+                r = r & s
+            End If
+        End If
+    Next p
+    RefFournisseur = Left$(r, 255)
+End Function
+
+Private Function ArticleModifie(rs As DAO.Recordset, v As Variant) As Boolean
+    ArticleModifie = Nz(rs!Description, "") <> v(0) Or Nz(rs!Subinventory, "") <> v(1) _
+        Or Nz(rs!Locator, "") <> v(2) Or Nz(rs!UOM, "") <> v(3) _
+        Or Nz(rs!Stock, 0) <> v(4) Or Nz(rs!Stock_Min, 0) <> v(5) Or Nz(rs!Stock_Max, 0) <> v(6) _
+        Or Nz(rs!Reference, "") <> v(7)
+End Function
+
+Private Sub EcrireArticle(rs As DAO.Recordset, v As Variant)
+    rs!Description = Vide(v(0))
+    rs!Subinventory = Vide(v(1))
+    rs!Locator = Vide(v(2))
+    rs!UOM = Vide(v(3))
+    rs!Stock = v(4)
+    rs!Stock_Min = v(5)
+    rs!Stock_Max = v(6)
+    rs!Reference = Vide(v(7))
+End Sub
+
+Private Function Txt(ByVal x As Variant) As String
+    If Not IsNull(x) Then Txt = Left$(Trim$(CStr(x)), 255)
+End Function
+
+Private Function Nombre(ByVal x As Variant) As Double
+    If Not IsNull(x) Then If IsNumeric(x) Then Nombre = CDbl(x)
+End Function
+
+Private Function Vide(ByVal s As String) As Variant
+    If Len(s) = 0 Then Vide = Null Else Vide = s
 End Function
